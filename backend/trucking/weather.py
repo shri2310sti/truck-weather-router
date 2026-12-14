@@ -3,7 +3,7 @@
 Units requested: wind mph; rain in mm/h and snowfall in cm/h, converted to in/hr.
 Series are cached per ~1 km grid cell for 15 minutes.
 """
-import math
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -18,21 +18,36 @@ MAX_DAYS = 16
 
 
 def _key(p):
-    return (round(p[0], 2), round(p[1], 2))
+    # Open-Meteo's grid is ~0.1 deg (~11 km), so finer rounding adds nothing
+    # and only multiplies API calls (which are rate-limited per location).
+    return (round(p[0], 1), round(p[1], 1))
+
+
+def _get(params):
+    """GET with retry/backoff on 429 and 5xx."""
+    last = None
+    for attempt in range(4):
+        try:
+            r = requests.get(URL, params=params, timeout=30)
+            if r.status_code == 429 or r.status_code >= 500:
+                last = f"{r.status_code} from weather service"
+                time.sleep(min(float(r.headers.get("Retry-After", 2 ** attempt)), 8))
+                continue
+            r.raise_for_status()
+            return r.json()
+        except (requests.RequestException, ValueError) as e:
+            last = str(e)
+            time.sleep(2 ** attempt)
+    raise UpstreamError(f"Weather service is busy, please retry in a minute ({last}).")
 
 
 def _fetch_chunk(points, days):
-    try:
-        r = requests.get(URL, params={
-            "latitude": ",".join(f"{p[0]:.2f}" for p in points),
-            "longitude": ",".join(f"{p[1]:.2f}" for p in points),
-            "hourly": "wind_speed_10m,rain,snowfall",
-            "wind_speed_unit": "mph", "timezone": "GMT", "forecast_days": days,
-        }, timeout=30)
-        r.raise_for_status()
-        data = r.json()
-    except (requests.RequestException, ValueError) as e:
-        raise UpstreamError(f"Weather service unavailable: {e}")
+    data = _get({
+        "latitude": ",".join(f"{p[0]:.1f}" for p in points),
+        "longitude": ",".join(f"{p[1]:.1f}" for p in points),
+        "hourly": "wind_speed_10m,rain,snowfall",
+        "wind_speed_unit": "mph", "timezone": "GMT", "forecast_days": days,
+    })
     data = data if isinstance(data, list) else [data]
     out = []
     for item in data:
@@ -71,7 +86,7 @@ def fetch_series(points, until):
         else:
             missing.append(k)
     chunks = [missing[i:i + CHUNK] for i in range(0, len(missing), CHUNK)]
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=2) as ex:
         for chunk, series in zip(chunks, ex.map(lambda c: _fetch_chunk(c, days), chunks)):
             for k, s in zip(chunk, series):
                 cache.set(("wx", k, days), s, 900)
