@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import MapView from "./MapView";
 import { analyzeRoutes, fetchHeatmap } from "./api";
+import { daysNeeded, fetchWeather } from "./weather";
 import { COLORS, LEVELS, ROUTE_COLORS, fmtDuration, fmtTime } from "./risk";
 
 const defaultDeparture = () => {
@@ -28,10 +29,17 @@ export default function App() {
     setLoading(true); setError(""); setResult(null); setHeat(null); setHour(0);
     const common = { departure: new Date(form.departure).toISOString(), load_lb: Number(form.load) };
     try {
-      const res = await analyzeRoutes({ ...common, origin: form.origin, destination: form.destination, interval_mi: Number(form.interval) }, ctl.signal);
+      const req = { ...common, origin: form.origin, destination: form.destination, interval_mi: Number(form.interval) };
+      let res = await analyzeRoutes(req, ctl.signal);
+      if (res.needs_weather) {  // server lists the points; the browser fetches forecasts itself
+        const wx = await fetchWeather(res.weather_points, res.weather_days, ctl.signal);
+        res = await analyzeRoutes({ ...req, weather: wx }, ctl.signal);
+      }
       setResult(res); setSelected(res.recommended_id); setLoading(false);
       setHeatState("loading");
-      fetchHeatmap({ ...common, points: res.corridor_points }, ctl.signal)
+      const heatUntil = Math.floor(new Date(common.departure).getTime() / 3600e3) * 3600e3 + 49 * 3600e3;
+      fetchWeather(res.corridor_points, daysNeeded(heatUntil), ctl.signal)
+        .then((wx) => fetchHeatmap({ ...common, points: res.corridor_points, weather: wx }, ctl.signal))
         .then((h) => { setHeat(h); setHeatState("idle"); })
         .catch((err) => err.name !== "AbortError" && setHeatState("error"));
     } catch (err) {

@@ -9,7 +9,7 @@ React + Django app that generates 3 driving routes, samples weather at each chec
 |---|---|---|
 | Geocoding | Nominatim (OSM) | cached 24 h; also accepts `lat,lon` |
 | Routing | OSRM public demo | up to 3 routes; via-point fallback to force distinct alternatives. Set `OSRM_BASE_URL` to self-host or swap provider |
-| Weather | Open-Meteo hourly forecast | wind (mph), rain (mm/h→in/hr), snowfall (cm/h→in/hr); batched and cached 15 min |
+| Weather | Open-Meteo hourly forecast | wind (mph), rain (mm/h→in/hr), snowfall (cm/h→in/hr). **Fetched by the browser**, because Open-Meteo rate-limits shared cloud IPs (free Render returned HTTP 429). The API validates it and does all risk logic |
 
 ## Run locally
 ```bash
@@ -24,7 +24,7 @@ cd frontend && cp .env.example .env && npm install && npm run dev
 ```
 
 ## How it works
-1. `POST /api/analyze` – geocode → 3 routes → checkpoints every 10/25/50 mi → ETA per checkpoint (`departure + duration × distance fraction`) → forecast value at that hour → risk → stats → ranking.
+1. `POST /api/analyze` (called twice: first returns the checkpoint locations to fetch, then the browser sends forecasts back) – geocode → 3 routes → checkpoints every 10/25/50 mi → ETA per checkpoint (`departure + duration × distance fraction`) → forecast value at that hour → risk → stats → ranking.
 2. `POST /api/heatmap` – hourly risk (0–4) for ~75 corridor points, hours 0–48. Sent once; the slider is **purely client-side** and only calls `setLatLngs` on one heat layer, so scrubbing is instant.
 
 ### Risk rules (`backend/trucking/risk.py`)

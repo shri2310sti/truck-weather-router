@@ -88,8 +88,15 @@ def analyze(request):
         r["id"], r["name"] = i, f"Route {'ABC'[i]}"
         r["checkpoints"] = analysis.make_checkpoints(r, depart, interval)
     latest = max(depart + timedelta(seconds=r["duration_s"]) for r in routes)
-    pts = [(c["lat"], c["lon"]) for r in routes for c in r["checkpoints"]]
-    series = weather.fetch_series(pts, latest)
+    keys = list(dict.fromkeys(weather.key_for((c["lat"], c["lon"])) for r in routes for c in r["checkpoints"]))
+    if not body.get("weather"):
+        # Phase 1: tell the browser which forecasts to fetch (from its own IP).
+        return JsonResponse({
+            "needs_weather": True,
+            "weather_points": [{"lat": k[0], "lon": k[1]} for k in keys],
+            "weather_days": max(1, min(weather.MAX_DAYS, weather.days_needed(latest))),
+        })
+    series = weather.parse_payload(body["weather"], keys)
 
     for r in routes:
         r["stats"] = analysis.score_route(r, r["checkpoints"], series, load)
@@ -130,7 +137,7 @@ def heatmap(request):
         raise UserInputError("Provide between 1 and 200 points.")
     start = depart.replace(minute=0, second=0, microsecond=0)
     pts = [(float(p["lat"]), float(p["lon"])) for p in points]
-    series = weather.fetch_series(pts, start + timedelta(hours=HEAT_HOURS))
+    series = weather.parse_payload(body.get("weather"), [weather.key_for(p) for p in pts])
     out = []
     for p in pts:
         s = series[weather.key_for(p)]
